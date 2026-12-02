@@ -1,0 +1,152 @@
+                                                              QUERY PLAN                                                               
+---------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=2271.05..2272.23 rows=474 width=444) (actual time=11.356..11.360 rows=2 loops=1)
+   Sort Key: sh.service_date DESC
+   Sort Method: quicksort  Memory: 25kB
+   Buffers: shared hit=1036
+   ->  Hash Join  (cost=30.80..2249.98 rows=474 width=444) (actual time=3.922..11.325 rows=2 loops=1)
+         Hash Cond: (sh.mechanic_id = m.mechanic_id)
+         Buffers: shared hit=1033
+         ->  Hash Join  (cost=16.75..2234.67 rows=474 width=230) (actual time=3.871..11.271 rows=2 loops=1)
+               Hash Cond: (sh.service_type_id = st.service_type_id)
+               Buffers: shared hit=1032
+               ->  Seq Scan on service_history sh  (cost=0.00..2216.65 rows=474 width=16) (actual time=3.787..11.181 rows=2 loops=1)
+                     Filter: (vehicle_id = 42)
+                     Rows Removed by Filter: 99998
+                     Buffers: shared hit=1031
+               ->  Hash  (cost=13.00..13.00 rows=300 width=222) (actual time=0.050..0.051 rows=6 loops=1)
+                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                     Buffers: shared hit=1
+                     ->  Seq Scan on service_types st  (cost=0.00..13.00 rows=300 width=222) (actual time=0.035..0.037 rows=6 loops=1)
+                           Buffers: shared hit=1
+         ->  Hash  (cost=11.80..11.80 rows=180 width=222) (actual time=0.040..0.040 rows=50 loops=1)
+               Buckets: 1024  Batches: 1  Memory Usage: 11kB
+               Buffers: shared hit=1
+               ->  Seq Scan on mechanics m  (cost=0.00..11.80 rows=180 width=222) (actual time=0.020..0.024 rows=50 loops=1)
+                     Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=252
+ Planning Time: 1.104 ms
+ Execution Time: 11.424 ms
+(28 rows)
+
+                                                                                                     QUERY PLAN                                                                                                      
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on appointments  (cost=0.00..23.80 rows=1 width=90) (actual time=0.006..0.006 rows=0 loops=1)
+   Filter: ((start_time >= '2026-11-15 00:00:00'::timestamp without time zone) AND (start_time < '2026-11-16 00:00:00'::timestamp without time zone) AND (mechanic_id = 5) AND ((status)::text = 'SCHEDULED'::text))
+ Planning:
+   Buffers: shared hit=29 read=1
+ Planning Time: 0.339 ms
+ Execution Time: 0.018 ms
+(6 rows)
+
+                                                                      QUERY PLAN                                                                      
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ Incremental Sort  (cost=12588.32..15892.23 rows=43424 width=258) (actual time=150.613..174.980 rows=198 loops=1)
+   Sort Key: (date_trunc('month'::text, p.paid_at)) DESC, (sum(p.amount)) DESC
+   Presorted Key: (date_trunc('month'::text, p.paid_at))
+   Full-sort Groups: 6  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+   Buffers: shared hit=1777, temp read=521 written=523
+   ->  GroupAggregate  (cost=12574.46..13660.06 rows=43424 width=258) (actual time=145.695..174.864 rows=198 loops=1)
+         Group Key: (date_trunc('month'::text, p.paid_at)), st.service_name
+         Buffers: shared hit=1771, temp read=521 written=523
+         ->  Sort  (cost=12574.46..12683.02 rows=43424 width=242) (actual time=145.548..158.996 rows=100000 loops=1)
+               Sort Key: (date_trunc('month'::text, p.paid_at)) DESC, st.service_name
+               Sort Method: external merge  Disk: 4168kB
+               Buffers: shared hit=1771, temp read=521 written=523
+               ->  Hash Join  (cost=1729.79..4182.47 rows=43424 width=242) (actual time=29.432..86.654 rows=100000 loops=1)
+                     Hash Cond: (sh.service_type_id = st.service_type_id)
+                     Buffers: shared hit=1768
+                     ->  Hash Join  (cost=1713.04..3941.56 rows=43424 width=28) (actual time=29.401..63.727 rows=100000 loops=1)
+                           Hash Cond: (sh.history_id = p.history_id)
+                           Buffers: shared hit=1767
+                           ->  Seq Scan on service_history sh  (cost=0.00..1979.52 rows=94852 width=8) (actual time=0.004..6.591 rows=100000 loops=1)
+                                 Buffers: shared hit=1031
+                           ->  Hash  (cost=1170.24..1170.24 rows=43424 width=28) (actual time=29.264..29.264 rows=100000 loops=1)
+                                 Buckets: 131072 (originally 65536)  Batches: 1 (originally 1)  Memory Usage: 6103kB
+                                 Buffers: shared hit=736
+                                 ->  Seq Scan on payments p  (cost=0.00..1170.24 rows=43424 width=28) (actual time=0.014..13.859 rows=100000 loops=1)
+                                       Buffers: shared hit=736
+                     ->  Hash  (cost=13.00..13.00 rows=300 width=222) (actual time=0.013..0.013 rows=6 loops=1)
+                           Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                           Buffers: shared hit=1
+                           ->  Seq Scan on service_types st  (cost=0.00..13.00 rows=300 width=222) (actual time=0.008..0.009 rows=6 loops=1)
+                                 Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=89
+ Planning Time: 0.479 ms
+ Execution Time: 176.920 ms
+(34 rows)
+
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Hash Join  (cost=814.49..3774.10 rows=3744 width=480) (actual time=27.992..36.180 rows=33333 loops=1)
+   Hash Cond: (v.customer_id = c.customer_id)
+   Buffers: shared hit=1597
+   ->  Hash Right Anti Join  (cost=480.48..3430.25 rows=3744 width=4) (actual time=22.268..24.696 rows=33333 loops=1)
+         Hash Cond: (sh.vehicle_id = v.vehicle_id)
+         Buffers: shared hit=1343
+         ->  Seq Scan on service_history sh  (cost=0.00..2690.91 rows=31617 width=4) (actual time=14.528..14.528 rows=0 loops=1)
+               Filter: (service_date >= (CURRENT_DATE - '180 days'::interval))
+               Rows Removed by Filter: 100000
+               Buffers: shared hit=1031
+         ->  Hash  (cost=386.88..386.88 rows=7488 width=8) (actual time=7.710..7.711 rows=33333 loops=1)
+               Buckets: 65536 (originally 8192)  Batches: 1 (originally 1)  Memory Usage: 1815kB
+               Buffers: shared hit=312
+               ->  Seq Scan on vehicles v  (cost=0.00..386.88 rows=7488 width=8) (actual time=0.022..4.267 rows=33333 loops=1)
+                     Buffers: shared hit=312
+   ->  Hash  (cost=289.56..289.56 rows=3556 width=480) (actual time=5.711..5.711 rows=20000 loops=1)
+         Buckets: 32768 (originally 4096)  Batches: 1 (originally 1)  Memory Usage: 1869kB
+         Buffers: shared hit=254
+         ->  Seq Scan on customers c  (cost=0.00..289.56 rows=3556 width=480) (actual time=0.015..2.823 rows=20000 loops=1)
+               Buffers: shared hit=254
+ Planning:
+   Buffers: shared hit=82
+ Planning Time: 0.632 ms
+ Execution Time: 37.565 ms
+(24 rows)
+
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=5322.64..5322.66 rows=10 width=254) (actual time=147.897..147.903 rows=10 loops=1)
+   Buffers: shared hit=2333
+   ->  Sort  (cost=5322.64..5331.53 rows=3556 width=254) (actual time=147.894..147.899 rows=10 loops=1)
+         Sort Key: (sum(p.amount)) DESC
+         Sort Method: top-N heapsort  Memory: 26kB
+         Buffers: shared hit=2333
+         ->  HashAggregate  (cost=5201.34..5245.79 rows=3556 width=254) (actual time=140.531..145.064 rows=15946 loops=1)
+               Group Key: c.customer_id
+               Batches: 1  Memory Usage: 7185kB
+               Buffers: shared hit=2333
+               ->  Hash Join  (cost=2527.53..4984.22 rows=43424 width=238) (actual time=30.194..108.723 rows=100000 loops=1)
+                     Hash Cond: (v.customer_id = c.customer_id)
+                     Buffers: shared hit=2333
+                     ->  Hash Join  (cost=2193.52..4536.09 rows=43424 width=20) (actual time=26.302..83.079 rows=100000 loops=1)
+                           Hash Cond: (sh.vehicle_id = v.vehicle_id)
+                           Buffers: shared hit=2079
+                           ->  Hash Join  (cost=1713.04..3941.56 rows=43424 width=20) (actual time=19.728..52.646 rows=100000 loops=1)
+                                 Hash Cond: (sh.history_id = p.history_id)
+                                 Buffers: shared hit=1767
+                                 ->  Seq Scan on service_history sh  (cost=0.00..1979.52 rows=94852 width=8) (actual time=0.018..6.064 rows=100000 loops=1)
+                                       Buffers: shared hit=1031
+                                 ->  Hash  (cost=1170.24..1170.24 rows=43424 width=20) (actual time=19.611..19.612 rows=100000 loops=1)
+                                       Buckets: 131072 (originally 65536)  Batches: 1 (originally 1)  Memory Usage: 5321kB
+                                       Buffers: shared hit=736
+                                       ->  Seq Scan on payments p  (cost=0.00..1170.24 rows=43424 width=20) (actual time=0.010..7.846 rows=100000 loops=1)
+                                             Buffers: shared hit=736
+                           ->  Hash  (cost=386.88..386.88 rows=7488 width=8) (actual time=6.548..6.548 rows=33333 loops=1)
+                                 Buckets: 65536 (originally 8192)  Batches: 1 (originally 1)  Memory Usage: 1815kB
+                                 Buffers: shared hit=312
+                                 ->  Seq Scan on vehicles v  (cost=0.00..386.88 rows=7488 width=8) (actual time=0.009..2.853 rows=33333 loops=1)
+                                       Buffers: shared hit=312
+                     ->  Hash  (cost=289.56..289.56 rows=3556 width=222) (actual time=3.878..3.878 rows=20000 loops=1)
+                           Buckets: 32768 (originally 4096)  Batches: 1 (originally 1)  Memory Usage: 1238kB
+                           Buffers: shared hit=254
+                           ->  Seq Scan on customers c  (cost=0.00..289.56 rows=3556 width=222) (actual time=0.010..1.610 rows=20000 loops=1)
+                                 Buffers: shared hit=254
+ Planning:
+   Buffers: shared hit=7
+ Planning Time: 0.331 ms
+ Execution Time: 150.013 ms
+(40 rows)
+
