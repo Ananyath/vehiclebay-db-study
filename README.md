@@ -1,7 +1,7 @@
 # VehicleBay — revised PostgreSQL study
 
 ## Windows setup (VS Code + PowerShell)
-Use this extracted folder, not your original project. Install Docker Desktop (start it and wait for the engine) and Python 3.12. Open this folder in VS Code and open Terminal > New Terminal. Run each line separately. These commands create a dedicated synthetic database on port 55432, not the usual 5432. Never point this project at a real database: `--reset` drops the public schema and all its contents.
+Install Docker Desktop (start it and wait for the engine) and Python 3.12. Open this folder in VS Code and open Terminal > New Terminal. Run each line separately. These commands create a dedicated synthetic database on port 55432, not the usual 5432. Never point this project at a real database: `--reset` drops the public schema and all its contents.
 
 ```powershell
 py -3.12 -m venv .venv
