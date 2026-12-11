@@ -1,4 +1,7 @@
+import csv
 import json
+from datetime import date, timedelta
+from contextlib import closing
 import os
 import re
 import time
@@ -7,29 +10,31 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 import psycopg2
 
-DB_ADMIN = dict(dbname="vehiclebay", user="postgres", password="adminpassword", host="localhost", port="5432")
-DB_APP = dict(dbname="vehiclebay", user="vehiclebay_app", password="app_secret_pass", host="localhost", port="5432")
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from vb_common import settings
+DB_ADMIN = settings()
+DB_APP = settings(True)
+import importlib.util
+spec = importlib.util.spec_from_file_location('booking',Path(__file__).resolve().parents[1]/'04_concurrency/test_booking.py')
+booking = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(booking)
 
 def parse_benchmark_files():
-    scales = [
-        ("10k", "baseline_10k.txt", "optimized_10k.txt"),
-        ("100k", "baseline_100k.txt", "optimized_100k.txt"),
-        ("1M", "baseline_1m.txt", "optimized_1m.txt"),
-    ]
     out = {}
-    for label, bf, of in scales:
-        b_path = os.path.join("results", bf)
-        o_path = os.path.join("results", of)
-        if os.path.exists(b_path) and os.path.exists(o_path):
-            with open(b_path, "r", encoding="utf-8", errors="ignore") as f:
-                b_times = [float(x) for x in re.findall(r"Execution Time:\s*([0-9.]+)\s*ms", f.read())[:5]]
-            with open(o_path, "r", encoding="utf-8", errors="ignore") as f:
-                o_times = [float(x) for x in re.findall(r"Execution Time:\s*([0-9.]+)\s*ms", f.read())[:5]]
-            if len(b_times) == 5 and len(o_times) == 5:
-                out[label] = {"baseline": b_times, "optimized": o_times}
+    for label in ('10k', '100k', '1M'):
+        path = Path(__file__).resolve().parents[1] / 'results' / f'query_metrics_{label.lower()}.csv'
+        if path.exists():
+            with path.open(newline='', encoding='utf-8-sig') as f:
+                rows = list(csv.DictReader(f))
+            stages = {}
+            for r in rows:
+                stages.setdefault(r['stage'], {})[r['query']] = {k: float(r[k]) for k in ('p50_ms','p95_ms')}
+            out[label] = stages
     return out
 
-HTML_PAGE = """<!DOCTYPE html>
+HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -167,7 +172,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <p>PostgreSQL 16 &bull; Indexing, Concurrency Control &amp; Role-Based Security Study</p>
     </div>
   </div>
-  <div class="badge"><span class="dot"></span> Connected to PostgreSQL (vehiclebay)</div>
+  <div class="badge"><span class="dot"></span> <span id="dbStatus">Connecting to PostgreSQL...</span></div>
 </header>
 
 <div class="container">
@@ -192,9 +197,9 @@ HTML_PAGE = """<!DOCTYPE html>
   <div id="tab-perf" class="tab-panel active">
     <div class="card">
       <div class="card-header">
-        <h2>Baseline (Seq Scan) vs. Optimized (Index / Materialized View) Execution Time</h2>
+        <h2>Baseline vs. Indexed Query Execution Time</h2>
         <div class="controls" style="margin:0;">
-          <button class="btn" onclick="setScale('10k')">10,000 Rows</button>
+          <select id="axis" onchange="renderBenchmark(currentScale)"><option value="logarithmic">Logarithmic axis</option><option value="linear">Linear axis</option></select><select id="metric" onchange="renderBenchmark(currentScale)"><option value="p50_ms">p50 (median)</option><option value="p95_ms">p95</option></select><button class="btn" onclick="setScale('10k')">10,000 Rows</button>
           <button class="btn" onclick="setScale('100k')">100,000 Rows</button>
           <button class="btn" onclick="setScale('1M')">1,000,000 Rows</button>
         </div>
@@ -206,6 +211,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <tbody id="benchTable"></tbody>
         </table>
       </div>
+      <h2 style="margin-top:24px">Separate optimization experiments</h2>
+      <p>Materialized view read timings exclude refresh costs. Partitioned copy is a separate experimental stage.</p>
+      <div class="table-wrap"><table><thead><tr><th>Query</th><th>Technique</th><th>Baseline (ms)</th><th>Alternative (ms)</th><th>Outcome</th></tr></thead><tbody id="altTable"></tbody></table></div>
     </div>
   </div>
 
@@ -217,10 +225,16 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="controls">
           <select id="qSelect" onchange="toggleParamInput()">
             <option value="q1">Q1: Vehicle Service History (Composite Index)</option>
-            <option value="q3">Q3: Monthly Revenue Summary (Materialized View)</option>
+            <option value="q2">Q2: Mechanic Daily Schedule</option>
+            <option value="q3">Q3: Monthly Revenue (standard SQL)</option>
+            <option value="q3mv">Q3: Monthly Revenue (materialized view)</option>
+            <option value="q4">Q4: Overdue Customers (standard SQL)</option>
+            <option value="q4alt">Q4: Overdue Customers (EXISTS rewrite)</option>
             <option value="q5">Q5: Top Customers by Spending (Join + Group)</option>
+          <option value="q5mv">Q5: Top Customers (materialized view)</option>
           </select>
-          <input type="number" id="qParam" value="42" min="1" max="300000" style="width:130px;" placeholder="Vehicle ID">
+          <input type="date" id="qDate" value="2026-11-15" style="display:none" aria-label="Appointment date">
+          <input type="number" id="qParam" value="42" min="1" max="333333" style="width:130px;" aria-label="Query parameter" placeholder="Vehicle ID">
           <button class="btn" onclick="executeLiveQuery()">Run Live Query</button>
         </div>
         <div id="qMeta" class="alert alert-ok" style="display:none; margin-bottom:12px;"></div>
@@ -244,10 +258,11 @@ HTML_PAGE = """<!DOCTYPE html>
   <div id="tab-conc" class="tab-panel">
     <div class="card">
       <div class="card-header">
-        <h2>Simultaneous Booking Race-Condition Simulator (Mechanic #1 &bull; 10:00–11:00 AM)</h2>
+        <h2>Concurrency Lab — Booking Integrity and Throughput</h2>
         <div class="controls" style="margin:0;">
           <label style="font-size:0.85rem; color:var(--muted);">Concurrent Clients:</label>
-          <select id="clientCount">
+          <select id="scenario"><option value="hot">Same slot</option><option value="partial">Overlapping intervals</option><option value="mixed">Mixed workload</option><option value="disjoint">No overlapping requests</option></select><select id="delay"><option value="20">20 ms induced delay</option><option value="0">No induced delay</option></select><select id="clientCount">
+            <option value="1">1 Thread</option>
             <option value="8">8 Threads</option>
             <option value="16">16 Threads</option>
             <option value="32" selected>32 Threads</option>
@@ -260,15 +275,12 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn btn-success" onclick="simConcurrency('for_update')">2. Row Lock (FOR UPDATE)</button>
         <button class="btn btn-warn" onclick="simConcurrency('serializable')">3. SERIALIZABLE Isolation</button>
         <button class="btn btn-success" onclick="simConcurrency('exclude')">4. GiST EXCLUDE Constraint</button>
+        <button class="btn btn-success" onclick="simConcurrency('unique')">5. Fixed-slot UNIQUE</button>
       </div>
       <div id="concBanner" class="alert alert-ok">Choose a concurrency strategy above to launch parallel database connections.</div>
       <div class="thread-grid" id="threadGrid"></div>
       <p style="font-size:0.8rem; color:var(--muted); margin:0;">
-        Legend: <strong style="color:#6ee7b7;">Green</strong> = Valid Single Booking &bull;
-        <strong style="color:#fca5a5;">Red</strong> = Illegal Double-Booking &bull;
-        <strong style="color:#cbd5e1;">Gray</strong> = Gracefully Rejected (Slot Full) &bull;
-        <strong style="color:#fcd34d;">Yellow</strong> = Blocked by DB Engine / Serialization Conflict
-      </p>
+        Green = committed without overlaps; Red = committed and involved in an overlap; Gray = rejected; Yellow = error. Live runs are saved separately from benchmarks.</p>
     </div>
   </div>
 
@@ -289,7 +301,7 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="card-header"><h2>Live Tamper-Proof Audit Trail (payment_audit_log)</h2></div>
+        <div class="card-header"><h2>Live Access-Protected Audit Trail (payment_audit_log)</h2></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Audit ID</th><th>Payment</th><th>Action</th><th>Old Amt</th><th>New Amt</th><th>Session User</th><th>Timestamp</th></tr></thead>
@@ -316,6 +328,7 @@ function switchTab(name, btn) {
 async function initDashboard() {
   const res = await fetch('/api/init');
   const data = await res.json();
+  document.getElementById("dbStatus").textContent="Connected to PostgreSQL (vehiclebay)";
   for (const [k, v] of Object.entries(data.counts)) {
     const el = document.getElementById('k_' + k);
     if (el) el.textContent = Number(v).toLocaleString();
@@ -332,110 +345,63 @@ function setScale(s) {
   renderBenchmark(s);
 }
 
+function outcome(b,o) {
+  return o < b ? `<span style="color:#6ee7b7">${(b/o).toFixed(2)}x speedup</span>` : o > b ? `<span style="color:#fca5a5">${((o/b-1)*100).toFixed(1)}% higher latency</span>` : 'Unchanged';
+}
 function renderBenchmark(scale) {
-  const d = benchData[scale];
-  if (!d) return;
-  const labels = ['Q1: Vehicle History', 'Q2: Mech Schedule', 'Q3: Monthly Revenue', 'Q4: Overdue Customers', 'Q5: Top Customers'];
-  const techs = [
-    'Composite Index (vehicle_id, service_date)',
-    'Partial Composite Index (WHERE SCHEDULED)',
-    'Pre-Aggregated Materialized View',
-    'Index-Only / Anti-Join Scan',
-    'Foreign Key Index (vehicles.customer_id)'
-  ];
-
-  const tbody = document.getElementById('benchTable');
-  tbody.innerHTML = labels.map((lbl, i) => {
-    const b = d.baseline[i], o = d.optimized[i];
-    const sp = o > 0 ? (b / o).toFixed(1) + 'x faster' : 'N/A';
-    return `<tr><td><strong>${lbl}</strong></td><td>${techs[i]}</td><td style="color:#fca5a5;">${b.toFixed(3)} ms</td><td style="color:#6ee7b7;">${o.toFixed(3)} ms</td><td><span class="badge" style="padding:2px 10px;">${sp}</span></td></tr>`;
-  }).join('');
-
-  const ctx = document.getElementById('benchChart').getContext('2d');
-  if (chartInstance) chartInstance.destroy();
-  chartInstance = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [
-        { label: `Baseline — No Index (${scale})`, data: d.baseline, backgroundColor: 'rgba(239, 68, 68, 0.75)', borderColor: '#ef4444', borderWidth: 1, borderRadius: 6 },
-        { label: `Optimized — Indexed / MV (${scale})`, data: d.optimized, backgroundColor: 'rgba(16, 185, 129, 0.78)', borderColor: '#10b981', borderWidth: 1, borderRadius: 6 }
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: '#f1f5f9', font: { size: 13 } } } },
-      scales: {
-        x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.08)' } },
-        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.08)' }, title: { display: true, text: 'Execution Time (ms)', color: '#94a3b8' } }
-      }
-    }
-  });
+  const d = benchData[scale]; if (!d) return;
+  const metric = document.getElementById('metric').value;
+  const axis = document.getElementById('axis').value;
+  const keys = ['Q1','Q2','Q3','Q4','Q5'];
+  const labels = ['Q1: Vehicle History','Q2: Mech Schedule','Q3: Monthly Revenue','Q4: Overdue Customers','Q5: Top Customers'];
+  const techs = ['Composite history index','Partial mechanic/time index','Standard indexed configuration','Composite history index','Vehicles customer index'];
+  const base = keys.map(k=>d.baseline[k][metric]);
+  const opt = keys.map(k=>d.optimized[k][metric]);
+  document.getElementById('benchTable').innerHTML = labels.map((l,i)=>`<tr><td>${l}</td><td>${techs[i]}</td><td>${base[i].toFixed(3)}</td><td>${opt[i].toFixed(3)}</td><td>${outcome(base[i],opt[i])}</td></tr>`).join('');
+  document.getElementById('altTable').innerHTML = [['materialized','Q3','Materialized view'],['materialized','Q5','Materialized view'],['partitioned','Q3','Partitioned payments'],['alternative','Q4','EXISTS rewrite']].filter(([stage,k])=>d[stage]?.[k]).map(([stage,k,name])=>{const b=d.baseline[k][metric],o=d[stage][k][metric];return `<tr><td>${k}</td><td>${name}</td><td>${b.toFixed(3)}</td><td>${o.toFixed(3)}</td><td>${outcome(b,o)}</td></tr>`}).join('');
+  if(chartInstance) chartInstance.destroy();
+  chartInstance = new Chart(document.getElementById('benchChart'), {type:'bar',data:{labels,datasets:[{label:'Baseline (no added indexes)',data:base,backgroundColor:'#b83b40'},{label:'Standard indexed configuration',data:opt,backgroundColor:'#15966c'}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#f1f5f9'}}},scales:{x:{ticks:{color:'#94a3b8'}},y:{type:axis,beginAtZero:axis==='linear',ticks:{color:'#94a3b8'},title:{display:true,text:metric+' — execution time (ms), '+axis,color:'#94a3b8'}}}}});
 }
-
 function toggleParamInput() {
-  const q = document.getElementById('qSelect').value;
-  const inp = document.getElementById('qParam');
-  if (q === 'q1') { inp.style.display = 'inline-block'; inp.value = 42; inp.placeholder = 'Vehicle ID'; }
-  else if (q === 'q5') { inp.style.display = 'inline-block'; inp.value = 10; inp.placeholder = 'Top N'; }
-  else { inp.style.display = 'none'; }
+ const q=document.getElementById('qSelect').value, inp=document.getElementById('qParam');
+ inp.style.display=['q1','q2','q5','q5mv'].includes(q)?'inline-block':'none';
+ document.getElementById('qDate').style.display=q==='q2'?'inline-block':'none';
+ inp.value=q==='q1'?42:q==='q2'?5:10;
+ inp.placeholder=q==='q1'?'Vehicle ID':q==='q2'?'Mechanic ID':'Top N';
+ inp.setAttribute('aria-label',inp.placeholder);
 }
-
 async function executeLiveQuery() {
-  const q = document.getElementById('qSelect').value;
-  const param = document.getElementById('qParam').value || 42;
-  document.getElementById('explainBox').textContent = 'Running EXPLAIN (ANALYZE, BUFFERS)...';
-  const res = await fetch(`/api/query?name=${q}&param=${param}`);
-  const data = await res.json();
-
-  const meta = document.getElementById('qMeta');
-  meta.style.display = 'block';
-  meta.textContent = `Returned ${data.rows.length} rows in ${data.ms} ms`;
-
-  document.getElementById('qHead').innerHTML = '<tr>' + data.columns.map(c => `<th>${c}</th>`).join('') + '</tr>';
-  document.getElementById('qBody').innerHTML = data.rows.length
-    ? data.rows.map(r => '<tr>' + r.map(v => `<td>${v}</td>`).join('') + '</tr>').join('')
-    : '<tr><td colspan="5">No rows found for that ID.</td></tr>';
-  document.getElementById('explainBox').textContent = data.plan;
+ const q=document.getElementById('qSelect').value, param=document.getElementById('qParam').value, day=document.getElementById('qDate').value;
+ const meta=document.getElementById('qMeta'), plan=document.getElementById('explainBox');
+ meta.style.display='block'; meta.className='alert alert-ok'; meta.textContent='Running query...'; plan.textContent='Running EXPLAIN...';
+ document.getElementById('qHead').replaceChildren(); document.getElementById('qBody').replaceChildren();
+ try {
+ const res=await fetch('/api/query?'+new URLSearchParams({name:q,param,date:day})); const d=await res.json(); if(!res.ok||d.error) throw Error(d.error||'Query failed');
+ meta.textContent=`Returned ${d.count} rows in ${d.ms} ms (execute + fetch preview; showing up to 100 rows). EXPLAIN is a separate execution.`;
+ const add=(parent,values,tag)=>{const tr=document.createElement('tr');for(const v of values){const cell=document.createElement(tag);cell.textContent=v??'';tr.append(cell);}parent.append(tr);};
+ add(document.getElementById('qHead'),d.columns,'th'); for(const r of d.rows) add(document.getElementById('qBody'),r,'td');
+ if(!d.rows.length) add(document.getElementById('qBody'),['No matching rows'],'td'); plan.textContent=d.plan;
+ } catch(e){meta.className='alert alert-bad';meta.textContent=e.message;plan.textContent='Query failed';}
 }
 
 async function simConcurrency(mode) {
-  const n = Number(document.getElementById('clientCount').value);
-  const grid = document.getElementById('threadGrid');
-  grid.innerHTML = Array.from({length: n}, (_, i) => `<div class="thread-cell">T${i+1}</div>`).join('');
-  document.getElementById('concBanner').textContent = `Launching ${n} simultaneous database connections...`;
-
-  const res = await fetch(`/api/concurrency?mode=${mode}&clients=${n}`);
-  const data = await res.json();
-
-  let bookedSeen = 0;
-  grid.innerHTML = data.outcomes.map((status, i) => {
-    let cls = 't-rejected', lbl = 'FULL';
-    if (status === 'BOOKED') {
-      bookedSeen++;
-      cls = bookedSeen === 1 ? 't-booked' : 't-double';
-      lbl = bookedSeen === 1 ? 'OK #1' : 'DBL!';
-    } else if (status === 'ERROR') {
-      cls = 't-error'; lbl = 'BLOCK';
-    }
-    return `<div class="thread-cell ${cls}" title="Thread ${i+1}: ${status}">${lbl}</div>`;
-  }).join('');
-
-  const banner = document.getElementById('concBanner');
-  if (data.booked > 1) {
-    banner.className = 'alert alert-bad';
-    banner.textContent = `RACE CONDITION FAILURE: ${data.booked} clients double-booked Mechanic #1 simultaneously in ${data.ms} ms!`;
-  } else {
-    banner.className = 'alert alert-ok';
-    banner.textContent = `INTEGRITY PRESERVED (${mode.toUpperCase()}): Booked=${data.booked} | Rejected=${data.rejected} | Engine Blocked=${data.errors} | Time=${data.ms} ms`;
-  }
+ const n=Number(document.getElementById('clientCount').value), scenario=document.getElementById('scenario').value, delay=document.getElementById('delay').value;
+ const grid=document.getElementById('threadGrid'), banner=document.getElementById('concBanner');
+ const buttons=document.querySelectorAll('#tab-conc button'); buttons.forEach(b=>b.disabled=true);
+ banner.className='alert alert-ok'; banner.textContent='Running '+n+' clients; please wait...'; grid.textContent='';
+ try {
+ const res=await fetch(`/api/concurrency?mode=${mode}&clients=${n}&scenario=${scenario}&delay=${delay}`); const d=await res.json(); if(d.error) throw Error(d.error);
+ for(const r of d.details){const cell=document.createElement('div');cell.className='thread-cell '+(r.outcome==='BOOKED'?(r.conflict?'t-double':'t-booked'):r.outcome==='ERROR'?'t-error':'t-rejected');cell.textContent=r.outcome==='BOOKED'?(r.conflict?'OVERLAP':'OK'):r.outcome==='ERROR'?'ERROR':'REJECT';cell.title=`Client ${r.id+1}, mechanic ${r.mechanic_id}, ${r.start} to ${r.end}; ${r.reason}; retries ${r.retries}; SQLSTATE ${r.error_code||'none'}`;grid.append(cell);}
+ banner.className='alert '+(d.overlap_pairs||d.errors?'alert-bad':'alert-ok');
+ banner.textContent=`${mode.toUpperCase()} / ${scenario} | Booked=${d.booked} | Rejected=${d.rejected} | Errors=${d.errors} | Overlap pairs=${d.overlap_pairs} | Bookings involved in overlaps=${d.conflicting_bookings} | Non-overlapping bookings=${d.nonconflicting_bookings} | Retries=${d.retries} | Deadlocks=${d.deadlocks} | p95=${d.p95_ms.toFixed(2)} ms | Elapsed=${d.ms.toFixed(2)} ms | Completed requests/sec=${d.requests_per_sec.toFixed(2)} | Committed bookings/sec=${d.tps.toFixed(2)}`;
+ } catch(e){banner.className='alert alert-bad';banner.textContent=e.message;} finally {buttons.forEach(b=>b.disabled=false);}
 }
 
 async function runSecurity(action) {
   const res = await fetch(`/api/security?action=${action}`);
   const data = await res.json();
   const el = document.getElementById('secAlert');
-  el.className = data.blocked ? 'alert alert-ok' : 'alert alert-ok';
+  el.className = data.passed ? 'alert alert-ok' : 'alert alert-bad';
   el.textContent = data.message;
   renderAuditRows(data.logs);
 }
@@ -451,7 +417,7 @@ function renderAuditRows(rows) {
   ).join('');
 }
 
-initDashboard();
+initDashboard().catch(e=>{document.getElementById("dbStatus").textContent="Dashboard initialization failed: "+e.message;});
 </script>
 </body>
 </html>
@@ -495,119 +461,65 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.send_json({"counts": counts, "benchmarks": parse_benchmark_files(), "audit": audit})
 
         elif parsed.path == "/api/query":
-            qname = params.get("name", ["q1"])[0]
-            val = int(params.get("param", ["42"])[0])
-            conn = psycopg2.connect(**DB_ADMIN)
-            cur = conn.cursor()
-
-            if qname == "q3":
-                sql = "SELECT TO_CHAR(month, 'YYYY-MM') AS month, service_name, total_revenue FROM mv_monthly_revenue ORDER BY month DESC, total_revenue DESC LIMIT 12;"
-                cols = ["Month", "Service Type", "Total Revenue ($)"]
-                args = ()
-            elif qname == "q5":
-                sql = """SELECT c.customer_id, c.full_name, c.email, SUM(p.amount) AS total_spent
-                         FROM customers c JOIN vehicles v ON c.customer_id = v.customer_id
-                         JOIN service_history sh ON v.vehicle_id = sh.vehicle_id
-                         JOIN payments p ON sh.history_id = p.history_id
-                         GROUP BY c.customer_id, c.full_name, c.email ORDER BY total_spent DESC LIMIT %s;"""
-                cols = ["Customer ID", "Full Name", "Email", "Total Spent ($)"]
-                args = (min(val, 50),)
-            else:
-                sql = """SELECT sh.service_date, st.service_name, m.full_name, sh.mileage_at_service
-                         FROM service_history sh
-                         JOIN service_types st ON sh.service_type_id = st.service_type_id
-                         JOIN mechanics m ON sh.mechanic_id = m.mechanic_id
-                         WHERE sh.vehicle_id = %s ORDER BY sh.service_date DESC;"""
-                cols = ["Service Date", "Service Type", "Mechanic", "Mileage"]
-                args = (val,)
-
-            t0 = time.perf_counter()
-            cur.execute(sql, args)
-            rows = cur.fetchall()
-            ms = round((time.perf_counter() - t0) * 1000, 3)
-
-            cur.execute("EXPLAIN (ANALYZE, BUFFERS) " + sql, args)
-            plan = "\n".join(r[0] for r in cur.fetchall())
-            cur.close()
-            conn.close()
-            self.send_json({"columns": cols, "rows": rows, "ms": ms, "plan": plan})
+            try:
+                qname = params.get('name',['q1'])[0]
+                val = int(params.get('param',['42'])[0] or '42')
+                if val < 1: raise ValueError('Parameter must be positive')
+                root = Path(__file__).resolve().parents[1]
+                queries = [q.split('-- Q')[0].strip().rstrip(';') for q in (root/'03_performance/queries.sql').read_text().split('EXPLAIN (ANALYZE, BUFFERS)')[1:]]
+                sqls = {f'q{i}':q for i,q in enumerate(queries,1)}
+                sqls.update(q3mv='SELECT month,service_name,total_revenue FROM mv_monthly_revenue ORDER BY month DESC,total_revenue DESC', q5mv='SELECT customer_id,full_name,total_spent FROM mv_customer_spending ORDER BY total_spent DESC,customer_id LIMIT %s', q4alt="SELECT c.customer_id,c.full_name,c.email FROM customers c WHERE EXISTS (SELECT 1 FROM vehicles v WHERE v.customer_id=c.customer_id AND NOT EXISTS (SELECT 1 FROM service_history sh WHERE sh.vehicle_id=v.vehicle_id AND sh.service_date >= DATE '2026-12-03' - INTERVAL '180 days'))")
+                if qname not in sqls: raise ValueError('Unknown query')
+                sql = sqls[qname]; args = ()
+                if qname == 'q1': sql=sql.replace('vehicle_id = 42','vehicle_id = %s'); args=(val,)
+                elif qname == 'q2':
+                    day=date.fromisoformat(params.get('date',['2026-11-15'])[0]); sql=sql.replace('mechanic_id = 5','mechanic_id = %s').replace("'2026-11-15 00:00:00'",'%s').replace("'2026-11-16 00:00:00'",'%s'); args=(val,day,day+timedelta(days=1))
+                elif qname == 'q5': sql=sql.replace('LIMIT 10','LIMIT %s'); args=(min(val,50),)
+                elif qname == 'q5mv': args=(min(val,50),)
+                with closing(psycopg2.connect(**DB_APP)) as conn, conn.cursor() as cur:
+                    conn.set_session(readonly=True)
+                    t0=time.perf_counter(); cur.execute(sql,args); count=cur.rowcount; cols=[c.name for c in cur.description]; rows=cur.fetchmany(100); ms=round((time.perf_counter()-t0)*1000,3)
+                    cur.execute('EXPLAIN (ANALYZE, BUFFERS) '+sql,args); plan='\n'.join(r[0] for r in cur.fetchall())
+                self.send_json(dict(columns=cols,rows=rows,count=count,ms=ms,plan=plan))
+            except Exception as e:
+                self.send_json({'error':str(e)})
 
         elif parsed.path == "/api/concurrency":
             mode = params.get("mode", ["unsafe"])[0]
             clients = min(int(params.get("clients", ["32"])[0]), 64)
 
-            conn = psycopg2.connect(**DB_ADMIN)
-            cur = conn.cursor()
-            cur.execute("DELETE FROM appointments;")
-            cur.execute("ALTER TABLE appointments DROP CONSTRAINT IF EXISTS no_overlapping_mechanic_appts;")
-            if mode == "exclude":
-                cur.execute("""ALTER TABLE appointments ADD CONSTRAINT no_overlapping_mechanic_appts
-                               EXCLUDE USING gist (mechanic_id WITH =, tsrange(start_time, end_time) WITH &&)
-                               WHERE (status = 'SCHEDULED');""")
-            conn.commit()
-            cur.close()
-            conn.close()
-
-            def book(_):
-                c = psycopg2.connect(**DB_ADMIN)
-                if mode == "serializable":
-                    c.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_SERIALIZABLE)
-                cr = c.cursor()
-                try:
-                    if mode == "for_update":
-                        cr.execute("SELECT mechanic_id FROM mechanics WHERE mechanic_id = 1 FOR UPDATE;")
-                    cr.execute("""SELECT COUNT(*) FROM appointments
-                                  WHERE mechanic_id = 1 AND start_time < '2026-12-01 11:00:00'
-                                  AND end_time > '2026-12-01 10:00:00' AND status = 'SCHEDULED';""")
-                    if cr.fetchone()[0] == 0:
-                        time.sleep(0.02)
-                        cr.execute("""INSERT INTO appointments (vehicle_id, mechanic_id, service_type_id, start_time, end_time)
-                                      VALUES (1, 1, 1, '2026-12-01 10:00:00', '2026-12-01 11:00:00');""")
-                        c.commit()
-                        return "BOOKED"
-                    c.rollback()
-                    return "REJECTED"
-                except Exception:
-                    c.rollback()
-                    return "ERROR"
-                finally:
-                    cr.close()
-                    c.close()
-
-            t0 = time.perf_counter()
-            with ThreadPoolExecutor(max_workers=clients) as ex:
-                outcomes = list(ex.map(book, range(clients)))
-            ms = round((time.perf_counter() - t0) * 1000, 1)
-            self.send_json({
-                "booked": outcomes.count("BOOKED"),
-                "rejected": outcomes.count("REJECTED"),
-                "errors": outcomes.count("ERROR"),
-                "ms": ms,
-                "outcomes": outcomes
-            })
+            try:
+                self.send_json(booking.run(clients, mode, params.get('scenario',['hot'])[0], int(params.get('delay',['20'])[0])))
+            except Exception as e:
+                self.send_json({'error':str(e)})
 
         elif parsed.path == "/api/security":
             action = params.get("action", ["update_pay"])[0]
             c_app = psycopg2.connect(**DB_APP)
             cr_app = c_app.cursor()
             blocked = False
+            passed = False
             try:
                 if action == "delete_pay":
                     cr_app.execute("DELETE FROM payments WHERE payment_id = 1;")
-                    c_app.commit()
-                    msg = "Deleted!"
+                    c_app.rollback()
+                    msg = "Unexpected DELETE permission; rolled back!"
                 elif action == "tamper_audit":
                     cr_app.execute("DELETE FROM payment_audit_log;")
-                    c_app.commit()
-                    msg = "Tampered!"
+                    c_app.rollback()
+                    msg = "Unexpected audit DELETE permission; rolled back!"
                 else:
                     cr_app.execute("UPDATE payments SET amount = ROUND((amount + 10.00)::numeric, 2) WHERE payment_id = 1;")
                     c_app.commit()
+                    with psycopg2.connect(**DB_ADMIN) as refresh_conn, refresh_conn.cursor() as refresh_cur:
+                        refresh_cur.execute("REFRESH MATERIALIZED VIEW mv_monthly_revenue; REFRESH MATERIALIZED VIEW mv_customer_spending")
+                    passed = True
                     msg = "AUTHORIZED: Updated Payment #1 (+$10.00) as vehiclebay_app. SECURITY DEFINER trigger logged the change automatically!"
             except Exception as e:
                 c_app.rollback()
-                blocked = True
-                msg = f"DEFENDED BY POSTGRESQL: {str(e).splitlines()[0]}"
+                blocked = getattr(e, "pgcode", None) == "42501"
+                passed = blocked and action in ("delete_pay", "tamper_audit")
+                msg = f"Database response: {str(e).splitlines()[0]}"
             finally:
                 cr_app.close()
                 c_app.close()
@@ -618,7 +530,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             logs = cr_adm.fetchall()
             cr_adm.close()
             c_adm.close()
-            self.send_json({"message": msg, "blocked": blocked, "logs": logs})
+            self.send_json({"message": msg, "blocked": blocked, "passed": passed, "logs": logs})
 
 if __name__ == "__main__":
     print("VehicleBay Studio running at http://localhost:8000 (Press Ctrl+C to stop)")

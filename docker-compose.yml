@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: vehiclebay
+      POSTGRES_PASSWORD: 'admin123'
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - vb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d vehiclebay"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    cpus: 2
+    mem_limit: 2g
+volumes:
+  vb_data:

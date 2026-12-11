@@ -17,3 +17,10 @@ JOIN service_types st ON sh.service_type_id = st.service_type_id
 GROUP BY 1, 2;
 
 CREATE INDEX idx_mv_revenue_month ON mv_monthly_revenue (month DESC);
+CREATE MATERIALIZED VIEW mv_customer_spending AS
+SELECT c.customer_id, c.full_name, SUM(p.amount) AS total_spent
+FROM customers c JOIN vehicles v ON c.customer_id=v.customer_id
+JOIN service_history sh ON v.vehicle_id=sh.vehicle_id
+JOIN payments p ON sh.history_id=p.history_id
+GROUP BY c.customer_id,c.full_name;
+CREATE INDEX idx_mv_spending ON mv_customer_spending(total_spent DESC, customer_id);

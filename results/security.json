@@ -1,0 +1,92 @@
+{
+  "checks": [
+    {
+      "test": "delete payment",
+      "expected": "42501",
+      "actual": "42501",
+      "passed": true
+    },
+    {
+      "test": "read audit",
+      "expected": "42501",
+      "actual": "42501",
+      "passed": true
+    },
+    {
+      "test": "delete audit",
+      "expected": "42501",
+      "actual": "42501",
+      "passed": true
+    },
+    {
+      "test": "invalid foreign key",
+      "expected": "23503",
+      "actual": "23503",
+      "passed": true
+    },
+    {
+      "test": "negative payment",
+      "expected": "23514",
+      "actual": "23514",
+      "passed": true
+    },
+    {
+      "test": "parameter binding",
+      "expected": null,
+      "actual": null,
+      "passed": true
+    },
+    {
+      "test": "authorized update",
+      "expected": null,
+      "actual": null,
+      "passed": true
+    },
+    {
+      "test": "audit recorded",
+      "passed": true
+    },
+    {
+      "test": "dependent customer deletion",
+      "passed": true
+    }
+  ],
+  "write_statement_overhead": [
+    {
+      "audit": false,
+      "rows": 1000,
+      "seconds": 0.009580700000014986,
+      "rows_per_second": 104376.50693565562
+    },
+    {
+      "audit": true,
+      "rows": 1000,
+      "seconds": 0.0196206999999049,
+      "rows_per_second": 50966.581212945865
+    },
+    {
+      "audit": false,
+      "rows": 1000,
+      "seconds": 0.008532999999943058,
+      "rows_per_second": 117192.0778163217
+    },
+    {
+      "audit": true,
+      "rows": 1000,
+      "seconds": 0.044818100000156846,
+      "rows_per_second": 22312.41395767559
+    },
+    {
+      "audit": false,
+      "rows": 1000,
+      "seconds": 0.010051199999907112,
+      "rows_per_second": 99490.60808751607
+    },
+    {
+      "audit": true,
+      "rows": 1000,
+      "seconds": 0.0184942000000774,
+      "rows_per_second": 54071.00604491219
+    }
+  ]
+}

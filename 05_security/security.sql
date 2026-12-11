@@ -1,18 +1,14 @@
--- 1. Create a restricted role for the VehicleBay application (Least Privilege)
-DROP ROLE IF EXISTS vehiclebay_app;
-CREATE ROLE vehiclebay_app LOGIN PASSWORD 'app_secret_pass';
-
--- Grant only the minimum permissions needed to operate the app (NO DELETE allowed)
 GRANT CONNECT ON DATABASE vehiclebay TO vehiclebay_app;
 GRANT USAGE ON SCHEMA public TO vehiclebay_app;
 GRANT SELECT, INSERT, UPDATE ON customers, vehicles, appointments, service_history, payments TO vehiclebay_app;
 GRANT SELECT ON mechanics, service_types TO vehiclebay_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO vehiclebay_app;
+GRANT USAGE ON SEQUENCE customers_customer_id_seq, vehicles_vehicle_id_seq, appointments_appointment_id_seq, service_history_history_id_seq, payments_payment_id_seq TO vehiclebay_app;
+GRANT SELECT ON mv_monthly_revenue, mv_customer_spending TO vehiclebay_app;
 
 -- 2. Create an Audit Log table to track sensitive payment changes
 -- [CHANGED]: Added DROP TABLE so re-running updates the column definition, and switched current_user -> session_user
-DROP TABLE IF EXISTS payment_audit_log;
-CREATE TABLE payment_audit_log (
+
+CREATE TABLE IF NOT EXISTS payment_audit_log (
     audit_id SERIAL PRIMARY KEY,
     payment_id INT,
     action_type VARCHAR(10),
@@ -27,17 +23,17 @@ CREATE TABLE payment_audit_log (
 CREATE OR REPLACE FUNCTION log_payment_changes() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        INSERT INTO payment_audit_log (payment_id, action_type, new_amount)
+        INSERT INTO public.payment_audit_log (payment_id, action_type, new_amount)
         VALUES (NEW.payment_id, 'INSERT', NEW.amount);
         RETURN NEW;
     ELSIF TG_OP = 'UPDATE' THEN
-        INSERT INTO payment_audit_log (payment_id, action_type, old_amount, new_amount)
+        INSERT INTO public.payment_audit_log (payment_id, action_type, old_amount, new_amount)
         VALUES (NEW.payment_id, 'UPDATE', OLD.amount, NEW.amount);
         RETURN NEW;
     END IF;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_payment_audit ON payments;
 CREATE TRIGGER trg_payment_audit

@@ -1,0 +1,19 @@
+{
+  "postgres": "PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 126 Stepping 5, GenuineIntel",
+  "seed": 42,
+  "scale": 1000000,
+  "repeats": 30,
+  "warmup": "one execution per query/configuration",
+  "docker_limits": "2 CPUs, 2 GB if supplied compose used",
+  "customers": 200000,
+  "vehicles": 333333,
+  "mechanics": 50,
+  "service_types": 6,
+  "appointments": 1000000,
+  "service_history": 1000000,
+  "payments": 1000000,
+  "mv_monthly_revenue_refresh_ms": 846.7795999999908,
+  "mv_customer_spending_refresh_ms": 1908.0523999998604
+}

@@ -39,7 +39,7 @@ CREATE TABLE appointments (
     service_type_id INT NOT NULL REFERENCES service_types(service_type_id),
     start_time TIMESTAMP NOT NULL,
     end_time TIMESTAMP NOT NULL,
-    status VARCHAR(20) DEFAULT 'SCHEDULED' CHECK (status IN ('SCHEDULED', 'COMPLETED', 'CANCELLED')),
+    status VARCHAR(20) NOT NULL DEFAULT 'SCHEDULED' CHECK (status IN ('SCHEDULED', 'COMPLETED', 'CANCELLED')),
     CHECK (end_time > start_time)
 );
 
@@ -61,3 +61,7 @@ CREATE TABLE payments (
     payment_method VARCHAR(30) CHECK (payment_method IN ('CARD', 'CASH', 'TRANSFER')),
     paid_at TIMESTAMP NOT NULL
 );
+-- A linked history record must refer to the same vehicle, mechanic and service.
+ALTER TABLE appointments ADD UNIQUE (appointment_id, vehicle_id, mechanic_id, service_type_id);
+ALTER TABLE service_history ADD FOREIGN KEY (appointment_id, vehicle_id, mechanic_id, service_type_id)
+REFERENCES appointments (appointment_id, vehicle_id, mechanic_id, service_type_id);

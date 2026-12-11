@@ -26,13 +26,13 @@ ORDER BY 1 DESC, 3 DESC;
 
 -- Q4: Customers with overdue service (no service in last 180 days)
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT c.customer_id, c.full_name, c.email
+SELECT DISTINCT c.customer_id, c.full_name, c.email
 FROM customers c
 JOIN vehicles v ON c.customer_id = v.customer_id
 WHERE NOT EXISTS (
     SELECT 1 FROM service_history sh
     WHERE sh.vehicle_id = v.vehicle_id
-      AND sh.service_date >= CURRENT_DATE - INTERVAL '180 days'
+      AND sh.service_date >= DATE '2026-12-03' - INTERVAL '180 days'
 );
 
 -- Q5: Top 10 customers by spending
@@ -43,5 +43,5 @@ JOIN vehicles v ON c.customer_id = v.customer_id
 JOIN service_history sh ON v.vehicle_id = sh.vehicle_id
 JOIN payments p ON sh.history_id = p.history_id
 GROUP BY c.customer_id, c.full_name
-ORDER BY total_spent DESC
+ORDER BY total_spent DESC, c.customer_id
 LIMIT 10;

@@ -15,11 +15,17 @@ NUM_CUSTOMERS = max(1000, SCALE // 5)
 NUM_VEHICLES = max(1500, SCALE // 3)
 NUM_MECHANICS = 50
 
-conn = psycopg2.connect(
-    dbname="vehiclebay", user="postgres", password="adminpassword", host="localhost", port="5432"
-)
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from vb_common import connect
+if not 1 <= SCALE <= 5000000:
+    raise ValueError("Scale must be between 1 and 5000000")
+conn = connect()
 cur = conn.cursor()
 
+cur.execute("SELECT COUNT(*) FROM customers")
+if cur.fetchone()[0]:
+    raise SystemExit("Database is not empty. Use run_study.py for a fresh isolated dataset.")
 print(f"Generating dataset for SCALE = {SCALE} service records...")
 
 # 1. Service Types
@@ -55,7 +61,7 @@ for batch_start in range(0, SCALE, 10000):
     batch_size = min(10000, SCALE - batch_start)
     hist_rows = []
     for _ in range(batch_size):
-        s_date = start_date + timedelta(days=random.randint(0, 1000))
+        s_date = start_date + timedelta(days=random.randint(0, 1430))
         hist_rows.append((
             random.randint(1, NUM_VEHICLES),
             random.randint(1, NUM_MECHANICS),
@@ -76,6 +82,13 @@ for batch_start in range(0, SCALE, 10000):
     ]
     execute_values(cur, "INSERT INTO payments (history_id, amount, payment_method, paid_at) VALUES %s", pay_rows)
 
+# Fixed one-hour slots, distributed over 50 mechanics and days.
+for offset in range(0, SCALE, 10000):
+    rows = []
+    for i in range(offset, min(offset + 10000, SCALE)):
+        start = datetime(2026, 11, 15, 8) + timedelta(days=i // 400, hours=(i // 50) % 8)
+        rows.append((1 + i % NUM_VEHICLES, 1 + i % 50, 1 + i % len(services), start, start + timedelta(hours=1), "SCHEDULED" if i % 5 != 0 else "COMPLETED"))
+    execute_values(cur, "INSERT INTO appointments (vehicle_id, mechanic_id, service_type_id, start_time, end_time, status) VALUES %s", rows)
 conn.commit()
 cur.close()
 conn.close()
